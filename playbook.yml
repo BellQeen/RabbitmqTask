@@ -1,0 +1,78 @@
+- name: Install and configure RabbitMQ cluster
+  hosts: rabbitmq
+  become: true
+  vars_files:
+    - group_vars/rabbitmq.yml
+
+  tasks:
+
+  - name: Install required packages
+    apt:
+      name:
+        - rabbitmq-server
+      state: present
+      update_cache: yes
+
+  - name: Stop RabbitMQ
+    service:
+      name: rabbitmq-server
+      state: stopped
+
+  - name: Set Erlang cookie
+    copy:
+      content: "{{ rabbitmq_erlang_cookie }}"
+      dest: /var/lib/rabbitmq/.erlang.cookie
+      owner: rabbitmq
+      group: rabbitmq
+      mode: '0400'
+
+  - name: Start RabbitMQ
+    service:
+      name: rabbitmq-server
+      state: started
+      enabled: yes
+
+  - name: Enable management plugin
+    command: rabbitmq-plugins enable rabbitmq_management
+    args:
+      creates: /etc/rabbitmq/enabled_plugins
+
+  - name: Add admin user
+    command: rabbitmqctl add_user {{ rabbitmq_user }} {{ rabbitmq_password }}
+    ignore_errors: yes
+
+  - name: Set admin permissions
+    command: rabbitmqctl set_permissions -p / {{ rabbitmq_user }} ".*" ".*" ".*"
+
+  - name: Set admin tag
+    command: rabbitmqctl set_user_tags {{ rabbitmq_user }} administrator
+
+- name: Join nodes to cluster
+  hosts: rabbitmq
+  become: true
+  serial: 1
+
+  tasks:
+  - name: Stop app
+    command: rabbitmqctl stop_app
+
+  - name: Reset node
+    command: rabbitmqctl reset
+
+  - name: Join cluster
+    command: rabbitmqctl join_cluster rabbit@{{ groups['rabbitmq'][0] }}
+    when: inventory_hostname != groups['rabbitmq'][0]
+
+  - name: Start app
+    command: rabbitmqctl start_app
+
+- name: Create HA policy
+  hosts: rabbitmq[0]
+  become: true
+
+  tasks:
+  - name: Create ha-all policy
+    command: >
+      rabbitmqctl set_policy ha-all ".*"
+      '{"ha-mode":"all"}'
+      --apply-to queues
